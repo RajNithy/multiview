@@ -1,0 +1,161 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="strict-origin-when-cross-origin">
+<title>Multi View Player</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#0f1115;color:#eee;font:14px system-ui,sans-serif}
+header{display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:10px;background:#181b22}
+h1{font-size:17px;margin:0 8px 0 0}
+input,select,button{font:inherit;color:#eee;background:#252a34;border:1px solid #3a4150;border-radius:6px;padding:7px 10px}
+button{cursor:pointer}
+button.primary{background:#e62117;border-color:#e62117}
+#mainLink{flex:1;min-width:200px}
+#msg{width:100%;color:#ffb4ab;min-height:1em}
+#grid{display:grid;gap:8px;padding:8px;grid-template-columns:repeat(var(--cols),minmax(0,1fr))}
+.tile{background:#181b22;border-radius:8px;overflow:hidden}
+.bar{display:flex;gap:6px;padding:6px;align-items:center}
+.bar input{flex:1;min-width:0}
+.bar span{font-weight:600}
+.screen{aspect-ratio:16/9;background:#000;display:grid;place-items:center;color:#777}
+.screen iframe{width:100%;height:100%;border:0}
+.chat{width:100%;height:320px;border:0;display:block}
+body.same .own{display:none}
+body:not(.same) .shared{display:none}
+@media(max-width:700px){#grid{grid-template-columns:1fr}}
+</style>
+</head>
+<body>
+<header>
+  <h1>Multi View</h1>
+  <label>Mode
+    <select id="mode">
+      <option value="separate">Each window separate link</option>
+      <option value="same">One link in all windows</option>
+    </select>
+  </label>
+  <label>Windows <select id="count"></select></label>
+  <input id="mainLink" class="shared" placeholder="Paste YouTube video / live link">
+  <button id="loadAll" class="shared primary">Load in all</button>
+  <button data-cmd="playVideo">Play all</button>
+  <button data-cmd="pauseVideo">Pause all</button>
+  <button data-cmd="mute">Mute all</button>
+  <div id="msg" role="status"></div>
+</header>
+<main id="grid"></main>
+<script>
+const $ = s => document.querySelector(s);
+const grid = $('#grid'), msg = $('#msg'), countSel = $('#count'), modeSel = $('#mode'), mainLink = $('#mainLink');
+let state = {mode:'separate', count:4, main:'', links:[]};
+try { Object.assign(state, JSON.parse(localStorage.getItem('multiview')) || {}); } catch (e) {}
+const save = () => { try { localStorage.setItem('multiview', JSON.stringify(state)); } catch (e) {} };
+
+// Accepts watch, youtu.be, live, shorts, embed, channel/UC.../live links and bare video IDs
+function parse(text) {
+  text = (text || '').trim();
+  if (/^[\w-]{11}$/.test(text)) return {id:text};
+  let u;
+  try { u = new URL(/^https?:\/\//i.test(text) ? text : 'https://' + text); } catch (e) { return null; }
+  const host = u.hostname.replace(/^(www|m)\./, '');
+  const parts = u.pathname.split('/').filter(Boolean);
+  let id = null;
+  if (host === 'youtu.be') id = parts[0];
+  else if (host === 'youtube.com' || host === 'youtube-nocookie.com') {
+    if (parts[0] === 'channel' && /^UC[\w-]{22}$/.test(parts[1] || '')) return {channel:parts[1]};
+    id = u.searchParams.get('v') || (['live','shorts','embed'].includes(parts[0]) ? parts[1] : null);
+  }
+  return /^[\w-]{11}$/.test(id || '') ? {id} : null;
+}
+
+function show(tile, link) {
+  const screen = tile.querySelector('.screen');
+  tile.querySelector('.chat')?.remove();
+  const v = parse(link);
+  tile.video = v;
+  if (!v) { screen.textContent = link ? 'Invalid link' : 'No video'; return false; }
+  const f = document.createElement('iframe');
+  const q = 'enablejsapi=1&playsinline=1&rel=0';
+  f.src = v.id ? `https://www.youtube.com/embed/${v.id}?${q}`
+               : `https://www.youtube.com/embed/live_stream?channel=${v.channel}&${q}`;
+  f.allow = 'autoplay; encrypted-media; picture-in-picture; fullscreen';
+  f.allowFullscreen = true;
+  f.title = 'YouTube player';
+  screen.replaceChildren(f);
+  return true;
+}
+
+function toggleChat(tile) {
+  const old = tile.querySelector('.chat');
+  if (old) return old.remove();
+  if (!tile.video?.id) { msg.textContent = 'Chat ku live video link venum.'; return; }
+  const c = document.createElement('iframe');
+  c.className = 'chat';
+  c.title = 'Live chat';
+  c.src = `https://www.youtube.com/live_chat?v=${tile.video.id}&embed_domain=${location.hostname}`;
+  tile.append(c);
+}
+
+const linkFor = i => state.mode === 'same' ? state.main : state.links[i] || '';
+
+function addTile(i) {
+  const t = document.createElement('section');
+  t.className = 'tile';
+  t.innerHTML = `<div class="bar"><span>${i + 1}</span>
+    <input class="own" placeholder="Video / live link" aria-label="Link for window ${i + 1}">
+    <button class="own load">Load</button><button class="chatBtn">Chat</button></div>
+    <div class="screen"></div>`;
+  const input = t.querySelector('input');
+  input.value = state.links[i] || '';
+  const load = () => {
+    state.links[i] = input.value.trim(); save();
+    msg.textContent = show(t, state.links[i]) ? '' : `Window ${i + 1}: valid YouTube link podunga.`;
+  };
+  t.querySelector('.load').onclick = load;
+  input.onkeydown = e => { if (e.key === 'Enter') load(); };
+  t.querySelector('.chatBtn').onclick = () => toggleChat(t);
+  grid.append(t);
+  show(t, linkFor(i));
+}
+
+// Only add or remove at the end, so windows already playing do not reload
+function layout() {
+  const n = state.count;
+  while (grid.children.length > n) grid.lastElementChild.remove();
+  while (grid.children.length < n) addTile(grid.children.length);
+  grid.style.setProperty('--cols', n <= 4 ? 2 : n <= 9 ? 3 : 4);
+}
+
+function reloadAll() {
+  [...grid.children].forEach((t, i) => show(t, linkFor(i)));
+}
+
+for (let n = 2; n <= 10; n++) countSel.add(new Option(n, n));
+state.count = Math.min(10, Math.max(2, Number(state.count) || 4));
+countSel.value = state.count;
+modeSel.value = state.mode;
+mainLink.value = state.main;
+document.body.classList.toggle('same', state.mode === 'same');
+
+countSel.onchange = () => { state.count = Number(countSel.value); save(); layout(); };
+modeSel.onchange = () => {
+  state.mode = modeSel.value; save(); msg.textContent = '';
+  document.body.classList.toggle('same', state.mode === 'same');
+  reloadAll();
+};
+$('#loadAll').onclick = () => {
+  state.main = mainLink.value.trim(); save();
+  msg.textContent = parse(state.main) ? '' : 'Valid YouTube link podunga.';
+  reloadAll();
+};
+mainLink.onkeydown = e => { if (e.key === 'Enter') $('#loadAll').click(); };
+document.querySelectorAll('[data-cmd]').forEach(b => b.onclick = () => {
+  grid.querySelectorAll('.screen iframe').forEach(f =>
+    f.contentWindow.postMessage(JSON.stringify({event:'command', func:b.dataset.cmd, args:[]}), 'https://www.youtube.com'));
+});
+layout();
+</script>
+</body>
+</html>
